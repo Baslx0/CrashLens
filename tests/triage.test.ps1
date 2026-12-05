@@ -18,3 +18,15 @@ Assert ((Get-Signal $whea) -eq 'Hardware context') 'Corrected WHEA must remain c
 $rows=@(Get-CauseMatrix $null 'one-game')
 Assert (($rows | Where-Object cause -eq 'Game files').status -eq 'Symptom hypothesis only') 'No data must remain a hypothesis'
 Write-Output 'Native triage synthetic checks passed.'
+
+# Regression: invalid/missing event timestamps must not discard collected evidence.
+$bad=[pscustomobject]@{provider='EventLog';id=6008;level=2;time='not-a-date';shutdownTime='bad';data=@{};message='Bad timestamp'}
+$fixture=[pscustomobject]@{version='0.3.2';events=@($bad,$event);coverage=@();issues=@();processes=@();devices=@();samples=@();kernelDrivers=@();drivers=@();services=@();dumps=@();repairs=@();reliability=@();usb=@();ram=@();thermal=@()}
+$native=Get-NativePreview $fixture
+Assert ($native.eventCount -eq 2) 'Invalid timestamp must not remove evidence'
+Assert ($native.anchor -match 'Latest system restart marker') 'Valid marker must anchor incident'
+Assert ($null -eq (Get-EventTime 'invalid')) 'Invalid timestamps must return null'
+$basic=Get-BasicPreview $fixture 'Synthetic analysis failure'
+Assert ($basic.eventCount -eq 2 -and $basic.events.Count -eq 2) 'Fallback preview lost evidence'
+Assert ($basic.signals.Count -eq 0 -and $basic.steps -match 'Synthetic analysis failure') 'Fallback must disclose missing analysis'
+Write-Output 'Scan recovery regression checks passed.'

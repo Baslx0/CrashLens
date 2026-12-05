@@ -1,4 +1,4 @@
-# CrashLens 0.3.1 — experimental Windows diagnostics
+# CrashLens 0.3.2 — experimental Windows diagnostics
 
 A local Windows crash investigation toolkit with read-only diagnostics and an optional, separate repair runner. PowerShell 5.1 collects evidence and creates a standalone HTML dashboard and JSON report. The browser does not connect to a server. No Python, Node, or installation is required on Windows. Intended for Windows 10/11; Windows execution has not been verified for this build.
 
@@ -10,6 +10,10 @@ A local Windows crash investigation toolkit with read-only diagnostics and an op
 4. Smart triage asks which symptom occurred, then ranks 16 cause categories using related event evidence, current inventory and symptom hypotheses. It is a rule-based assistant, not a causal predictor. Reliability shows the Windows reliability records; Hardware displays current BIOS, board, RAM, storage, GPU, USB and available ACPI zone data.
 
 Reports: `%LOCALAPPDATA%\CrashLens\Reports\`. Monitor: `Monitor`, repair output: `Repairs`, worker output: `Sessions` under the same CrashLens directory. These contain private local data. Delete manually when no longer needed. Use the same Windows account for monitoring and scanning.
+
+## Scan recovery and troubleshooting
+
+Each scan writes `ScanStatus.json` with the current stage and any failure details. Raw `Report.json` is committed before native analysis or HTML export. If an optional stage fails, the dashboard keeps the collected evidence and labels the scan partial; a basic preview is attempted when analysis fails. Missing optional output is not a successful analysis. On a fatal scan error the Activity tab opens automatically with the worker exit code, stage, stdout/stderr and log path. Review those logs for private paths before sharing. Windows runtime testing is still required.
 
 ## Repair Center
 

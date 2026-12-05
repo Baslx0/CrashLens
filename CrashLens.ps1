@@ -18,6 +18,25 @@ $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CrashL
 $watchDir = Join-Path $root 'Monitor'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $issues = New-Object 'System.Collections.Generic.List[object]'
+$script:scanStage='initialization'; $script:scanStatusPath=$null
+function Save-TextFile([string]$Path,[string]$Text) {
+    [IO.File]::WriteAllText(($Path+'.tmp'),$Text,$utf8)
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace(($Path+'.tmp'),$Path,$null) } else { [IO.File]::Move(($Path+'.tmp'),$Path) }
+}
+function Set-ScanStatus([string]$Stage,[string]$State='running',[string]$Detail='') {
+    $script:scanStage=$Stage
+    if ($script:scanStatusPath) {
+        try { Save-TextFile $script:scanStatusPath (ConvertTo-Json -InputObject ([ordered]@{stage=$Stage;state=$State;detail=$Detail;time=[datetime]::UtcNow.ToString('o')}) -Compress) } catch { [Console]::Error.WriteLine('Status write failed: '+$_.Exception.Message) }
+    }
+    [Console]::WriteLine(('{0}: {1}' -f $State,$Stage))
+}
+trap {
+    $failure=$_
+    $detail='{0}: {1} (line {2}; {3})' -f $script:scanStage,$failure.Exception.Message,$failure.InvocationInfo.ScriptLineNumber,$failure.FullyQualifiedErrorId
+    [Console]::Error.WriteLine($detail)
+    Set-ScanStatus $script:scanStage 'failed' $detail
+    exit 1
+}
 function Add-Issue($source,$message) { $issues.Add([pscustomobject]@{source=$source; message=[string]$message}) }
 function Iso($value) { if ($null -ne $value) { try { ([datetime]$value).ToUniversalTime().ToString('o') } catch { $null } } }
 function Short($value,[int]$limit=8000) { if ($null -eq $value) { return '' }; $s=[string]$value; if ($s.Length -gt $limit) { return ($s.Substring(0,$limit)+' [truncated]') }; $s }
@@ -30,7 +49,7 @@ function Get-ProcSnapshot {
             try { if ($null -ne $p.CPU) { $cpu=[math]::Round($p.CPU,3) } } catch {}
             [pscustomobject]@{pid=$p.Id; name=$p.ProcessName; start=$start; path=$path; cpuSeconds=$cpu; ramMB=[math]::Round($p.WorkingSet64/1MB,1); privateMB=[math]::Round($p.PrivateMemorySize64/1MB,1)}
         } catch { Add-Issue 'Process snapshot' ('PID '+$p.Id+': '+$_.Exception.Message) }
-        finally { $p.Dispose() }
+        finally { try { $p.Dispose() } catch {} }
     }
 }
 if ($Watch) {
@@ -64,12 +83,22 @@ if ($Watch) {
 if (-not $OutputDirectory) { $OutputDirectory=Join-Path (Join-Path $root 'Reports') ((Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+$PID) }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $OutputDirectory=(Resolve-Path -LiteralPath $OutputDirectory).Path
+$script:scanStatusPath=Join-Path $OutputDirectory 'ScanStatus.json'
+Set-ScanStatus 'inventory'
 $scanStart=Get-Date; $since=$scanStart.AddDays(-$Days)
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=New-Object Security.Principal.WindowsPrincipal($identity)
 $admin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 function Read-Cim($class,$properties) {
-    try { Get-CimInstance -ClassName $class -OperationTimeoutSec 25 -ErrorAction Stop | Select-Object -Property $properties } catch { Add-Issue $class $_.Exception.Message }
+    try {
+        Get-CimInstance -ClassName $class -OperationTimeoutSec 25 -ErrorAction Stop | ForEach-Object {
+            $instance=$_; $record=[ordered]@{}
+            foreach ($property in $properties) {
+                try { $value=$instance.$property; if ($value -is [datetime]) { $value=Iso $value }; $record[$property]=$value } catch { $record[$property]=$null; Add-Issue $class ($property+': '+$_.Exception.Message) }
+            }
+            [pscustomobject]$record
+        }
+    } catch { Add-Issue $class $_.Exception.Message }
 }
 function Convert-Event($e) {
     $data=[ordered]@{}; $values=@(); $shutdown=$null; $message=''; $messageError=$false
@@ -121,6 +150,7 @@ $dumps=@()
 foreach ($location in @((Join-Path $env:windir 'Minidump'),(Join-Path $env:windir 'LiveKernelReports'),(Join-Path $env:windir 'MEMORY.DMP'))) {
     try { if (Test-Path -LiteralPath $location -ErrorAction Stop) { $items=if (Test-Path -LiteralPath $location -PathType Leaf) { Get-Item -LiteralPath $location } else { Get-ChildItem -LiteralPath $location -Filter '*.dmp' -File -Recurse -ErrorAction Stop }; $dumps+=@($items | Select-Object -First 200 | ForEach-Object {[pscustomobject]@{path=$_.FullName; time=(Iso $_.LastWriteTime); sizeMB=[math]::Round($_.Length/1MB,2)}}) } } catch { Add-Issue 'Dump inventory' ($location+': '+$_.Exception.Message) }
 }
+Set-ScanStatus 'event channels'
 $logs=@(); $enumerationErrors=@()
 try { $logs=@(Get-WinEvent -ListLog * -Force -ErrorAction SilentlyContinue -ErrorVariable +enumerationErrors) } catch { Add-Issue 'Log enumeration' $_.Exception.Message }
 foreach ($err in $enumerationErrors) { Add-Issue 'Log enumeration' $err.Exception.Message }
@@ -128,10 +158,14 @@ $logs=@($logs | Sort-Object @{Expression={switch ($_.LogName) {'System' {0}; 'Ap
 $events=New-Object 'System.Collections.Generic.List[object]'; $coverage=New-Object 'System.Collections.Generic.List[object]'
 $startUtc=$since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); $endUtc=$scanStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 foreach ($log in $logs) {
-    $name=$log.LogName; $status='scanned'; $note=''; $read=0
+    $name=$log.LogName; $status='scanned'; $note=''; $read=0; $recordErrors=0
+    $enabled=$null; $logType=''; $recordCount=$null
+    try { $enabled=$log.IsEnabled; $logType=[string]$log.LogType } catch { Add-Issue $name $_.Exception.Message }
+    try { $recordCount=$log.RecordCount } catch { Add-Issue $name ('Record count unavailable: '+$_.Exception.Message) }
     if ($coverage.Count % 25 -eq 0) { Write-Host ('Channels {0}/{1} | Events {2} | {3}' -f $coverage.Count,$logs.Count,$events.Count,$name) }
-    $oldest=([string]$log.LogType -in @('Analytical','Analytic','Debug'))
-    if (-not $log.IsEnabled) { $status='disabled'; $note='Not enabled; not changed.' }
+    $oldest=($logType -in @('Analytical','Analytic','Debug'))
+    if ($null -eq $enabled) { $status='error'; $note='Channel metadata unavailable.' }
+    elseif (-not $enabled) { $status='disabled'; $note='Not enabled; not changed.' }
     elseif ($events.Count -ge $TotalLimit) { $status='global-limit'; $note='Skipped after global event limit.' }
     else {
         $limit=[math]::Min($PerLog,$TotalLimit-$events.Count)
@@ -146,16 +180,21 @@ foreach ($log in $logs) {
             $argsLog=@{LogName=$name;FilterXPath=$xpath;MaxEvents=($limit+1);ErrorAction='Stop'}
             if ($oldest) {$argsLog.Oldest=$true; $argsLog.Force=$true}
             Get-WinEvent @argsLog | ForEach-Object {
-                try { if ($read -lt $limit) { $events.Add((Convert-Event $_)); $read++ } else { $status='capped'; $note="More than $limit matching events; only $(if($oldest){'oldest'}else{'newest'}) retained." } } finally { $_.Dispose() }
+                $record=$_
+                try { if ($read -lt $limit) { $events.Add((Convert-Event $record)); $read++ } else { $status='capped'; $note="More than $limit matching events; only $(if($oldest){'oldest'}else{'newest'}) retained." } }
+                catch { $recordErrors++; Add-Issue $name ('Event conversion: '+$_.Exception.Message) }
+                finally { try { $record.Dispose() } catch {} }
             }
             if ($read -eq 0) {$status='empty'}
         } catch {
             if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') { $status='empty' } else { $status='error'; $note=$_.Exception.Message; Add-Issue $name $note }
         }
     }
-    $coverage.Add([pscustomobject]@{log=$name; enabled=$log.IsEnabled; type=[string]$log.LogType; records=$log.RecordCount; scanned=$read; status=$status; note=$note})
+    if ($recordErrors -gt 0) { if ($status -in @('scanned','empty')) { $status='partial' }; $note=($note+' '+$recordErrors+' event records could not be converted.').Trim() }
+    $coverage.Add([pscustomobject]@{log=$name; enabled=$enabled; type=$logType; records=$recordCount; scanned=$read; status=$status; note=$note})
 }
 Write-Progress -Activity 'Reading Windows Event Logs' -Completed
+Set-ScanStatus 'monitor and repair history'
 $samples=New-Object 'System.Collections.Generic.List[object]'
 try {
     if (Test-Path -LiteralPath $watchDir) {
@@ -180,20 +219,40 @@ try {
         }
     }
 } catch { Add-Issue 'Repair history' $_.Exception.Message }
-$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.3.1'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system;usb=$usb;ram=$ram;thermal=$thermal; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
-$json=$report | ConvertTo-Json -Depth 10 -Compress
+$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.3.2'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system;usb=$usb;ram=$ram;thermal=$thermal; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
+# Commit the collected data before optional analysis and rendering. A preview
+# or HTML failure must never discard the evidence already collected.
+Set-ScanStatus 'saving raw report'
 $jsonPath=Join-Path $OutputDirectory 'Report.json'
-$template=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.html'))
-$engine=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'engine.js'))
-$ui=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.js'))
-$base64=[Convert]::ToBase64String($utf8.GetBytes($json))
-$html=$template.Replace('/*__ENGINE__*/',$engine).Replace('/*__UI__*/',$ui).Replace('__REPORT_BASE64__',$base64)
-$htmlPath=Join-Path $OutputDirectory 'Report.html'; [IO.File]::WriteAllText($htmlPath,$html,$utf8)
-. (Join-Path $PSScriptRoot 'Triage.ps1')
-Write-Host 'Preparing native dashboard preview...'
-$preview=Get-NativePreview ([pscustomobject]$report)
-[IO.File]::WriteAllText((Join-Path $OutputDirectory 'Preview.json'),($preview | ConvertTo-Json -Depth 10 -Compress),$utf8)
-[IO.File]::WriteAllText(($jsonPath+'.tmp'),$json,$utf8)
-Move-Item -LiteralPath ($jsonPath+'.tmp') -Destination $jsonPath -Force
-Write-Host "Report: $htmlPath"; Write-Host "Raw data: $jsonPath"; Write-Host "Events: $($events.Count) | Channels: $($coverage.Count) | Issues: $($issues.Count)"
-if (-not $NoOpen) { Invoke-Item -LiteralPath $htmlPath }
+$json=ConvertTo-Json -InputObject $report -Depth 10 -Compress
+Save-TextFile $jsonPath $json
+$warnings=New-Object 'System.Collections.Generic.List[string]'
+$previewPath=Join-Path $OutputDirectory 'Preview.json'
+Set-ScanStatus 'native dashboard analysis'
+try {
+    . (Join-Path $PSScriptRoot 'Triage.ps1')
+    $preview=Get-NativePreview ([pscustomobject]$report)
+    Save-TextFile $previewPath (ConvertTo-Json -InputObject $preview -Depth 10 -Compress)
+} catch {
+    $detail='Native analysis: {0} (line {1})' -f $_.Exception.Message,$_.InvocationInfo.ScriptLineNumber
+    $warnings.Add($detail); Add-Issue 'Native analysis' $detail; [Console]::Error.WriteLine($detail)
+    try {
+        $report.issues=$issues.ToArray()
+        $preview=Get-BasicPreview ([pscustomobject]$report) $detail
+        Save-TextFile $previewPath (ConvertTo-Json -InputObject $preview -Depth 10 -Compress)
+    } catch { $detail='Basic preview: '+$_.Exception.Message; $warnings.Add($detail); Add-Issue 'Basic preview' $detail; [Console]::Error.WriteLine($detail) }
+}
+$htmlPath=Join-Path $OutputDirectory 'Report.html'
+Set-ScanStatus 'HTML report export'
+try {
+    $template=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.html'))
+    $engine=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'engine.js'))
+    $ui=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.js'))
+    $base64=[Convert]::ToBase64String($utf8.GetBytes($json))
+    $html=$template.Replace('/*__ENGINE__*/',$engine).Replace('/*__UI__*/',$ui).Replace('__REPORT_BASE64__',$base64)
+    Save-TextFile $htmlPath $html
+} catch { $detail='HTML export: '+$_.Exception.Message; $warnings.Add($detail); [Console]::Error.WriteLine($detail) }
+if (-not ($coverage.ToArray() | Where-Object { $_.status -in @('scanned','empty','capped','partial') } | Select-Object -First 1)) { $warnings.Add('No event channel could be read. Check permissions and coverage.') }
+if ($warnings.Count -gt 0) { Set-ScanStatus 'report saved' 'partial' ($warnings -join "`r`n") } else { Set-ScanStatus 'report saved' 'complete' }
+Write-Host "Raw data: $jsonPath"; Write-Host "Events: $($events.Count) | Channels: $($coverage.Count) | Issues: $($issues.Count)"
+if (-not $NoOpen -and (Test-Path -LiteralPath $htmlPath -PathType Leaf)) { Invoke-Item -LiteralPath $htmlPath }

@@ -81,21 +81,34 @@ function Get-NextSteps($Rows) {
     if ($steps.Count -eq 0) { $steps.Add('No specific diagnostic signal in the native preview. Check coverage, enable monitoring and use the full correlation report.') }
     return $steps.ToArray()
 }
+function Get-BasicPreview($Report,[string]$Failure) {
+    [ordered]@{
+        version=$Report.version;generated=$Report.generated;since=$Report.since;admin=$Report.admin;allLevels=$Report.allLevels
+        eventCount=@($Report.events).Count;channelCount=@($Report.coverage).Count;issueCount=@($Report.issues).Count;processCount=@($Report.processes).Count;deviceCount=@($Report.devices).Count;sampleCount=@($Report.samples).Count
+        anchor='Incident analysis unavailable; collected evidence retained.';anchorKnown=$false;focus=@();signals=@();steps=@('Native analysis failed. Inspect collected Events and Full HTML report if available.',$Failure);events=@($Report.events | Select-Object -First 500)
+        processes=@($Report.processes);drivers=@($Report.kernelDrivers);pnp=@($Report.drivers);services=@($Report.services);coverage=@($Report.coverage);dumps=@($Report.dumps);repairs=@($Report.repairs);devices=@($Report.devices);issues=@($Report.issues);reliability=@($Report.reliability);system=$Report.system;usb=@($Report.usb);ram=@($Report.ram);thermal=@($Report.thermal)
+    }
+}
+function Get-EventTime($Value) {
+    $parsed=[datetimeoffset]::MinValue
+    if ($null -ne $Value -and [datetimeoffset]::TryParse([string]$Value,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeUniversal,[ref]$parsed)) { return $parsed.UtcDateTime }
+    return $null
+}
 function Get-NativePreview($Report) {
     $all=@($Report.events | Sort-Object time -Descending)
-    $markers=@($all | Where-Object { (Get-Signal $_) -in @('Restart marker','Bugcheck','Application crash / hang','Live kernel event','Graphics live kernel','Graphics API context','Overlay context') })
+    $markers=@($all | Where-Object { (Get-EventTime $_.time) -and (Get-Signal $_) -in @('Restart marker','Bugcheck','Application crash / hang','Live kernel event','Graphics live kernel','Graphics API context','Overlay context') })
     $latestSystem=$markers | Where-Object { (Get-Signal $_) -in @('Restart marker','Bugcheck') } | Select-Object -First 1
     $marker=$markers | Select-Object -First 1
     $latestSystem=if ($marker -and (Get-Signal $marker) -in @('Restart marker','Bugcheck')) { $marker } else { $null }
     $focus=@(); $anchorKnown=$false; $anchorLabel='No recorded incident in collected events.'
     if ($marker) {
-        $anchor=[datetime]$marker.time; $anchorKnown=(-not $latestSystem); $anchorLabel="Latest recorded application/live incident: $($marker.time) (event report time)"
+        $anchor=Get-EventTime $marker.time; $anchorKnown=(-not $latestSystem); $anchorLabel="Latest recorded application/live incident: $($marker.time) (event report time)"
         if ($latestSystem) {
-            $shutdown=$markers | Where-Object { $_.provider -eq 'EventLog' -and $_.id -eq 6008 -and $_.shutdownTime -and [math]::Abs((([datetime]$_.time)-$anchor).TotalMinutes) -le 5 } | Select-Object -First 1
-            if ($shutdown) { $anchorKnown=$true; $anchor=[datetime]$shutdown.shutdownTime; $anchorLabel="Latest system incident: $($shutdown.shutdownTime) (reported shutdown time)" }
+            $shutdown=$markers | Where-Object { $_.provider -eq 'EventLog' -and $_.id -eq 6008 -and (Get-EventTime $_.shutdownTime) -and [math]::Abs(((Get-EventTime $_.time)-$anchor).TotalMinutes) -le 5 } | Select-Object -First 1
+            if ($shutdown) { $anchorKnown=$true; $anchor=Get-EventTime $shutdown.shutdownTime; $anchorLabel="Latest system incident: $($shutdown.shutdownTime) (reported shutdown time)" }
             else { $anchorLabel="Latest system restart marker: $($marker.time). Actual crash time unknown; nearby events may be post-boot." }
         }
-        $near=@($all | Where-Object { $_.time -and ([datetime]$_.time) -ge $anchor.AddMinutes(-30) -and ([datetime]$_.time) -le $anchor.AddMinutes(2) })
+        $near=@($all | Where-Object { $stamp=Get-EventTime $_.time; $null -ne $stamp -and $stamp -ge $anchor.AddMinutes(-30) -and $stamp -le $anchor.AddMinutes(2) })
         $focusReport=[pscustomobject]@{events=@($marker)+$near;processes=$Report.processes;kernelDrivers=$Report.kernelDrivers;services=$Report.services}
         $focus=@(Get-PreviewRows $focusReport 100 | Sort-Object provider,id,time -Unique | Sort-Object time -Descending)
     }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 — scan recovery hotfix
+
+- Save the raw report before native analysis and HTML generation; preserve partial results and attempt a basic native preview when analysis fails.
+- Record scan stage, failure details and worker output; automatically show Activity on fatal failures.
+- Isolate unreadable event records and channel metadata; normalize CIM date values and guard invalid incident timestamps.
+- Windows runtime verification is pending.
+
 ## 0.3.1 — startup hotfix
 
 - Fix WPF startup SelectNodes overload error by avoiding enumerable namespace manager pipeline output.

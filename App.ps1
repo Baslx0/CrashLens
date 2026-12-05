@@ -97,7 +97,7 @@ function Update-Controls {
     $ui.Watch.Content=if ($watching) {'Stop monitoring'} else {'Start monitoring'}
     $ui.Elevate.IsEnabled=(-not $admin -and -not $scan -and -not $watching -and -not $repair)
     foreach ($action in $repairActions) { $ui[$action].IsEnabled=($admin -and -not $scan -and -not $repair) }
-    $ui.FullReport.IsEnabled=($null -ne $currentReport); $ui.ReportFolder.IsEnabled=$ui.FullReport.IsEnabled
+    $ui.ReportFolder.IsEnabled=($null -ne $currentReport); $ui.FullReport.IsEnabled=($null -ne $currentReport -and (Test-Path -LiteralPath (Join-Path $currentReport 'Report.html') -PathType Leaf))
     $ui.Progress.IsIndeterminate=$scan
     if (-not $scan) { $ui.Progress.Value=0 }
 }
@@ -132,9 +132,14 @@ function Read-RepairHistory {
 }
 function Load-Report([string]$Dir) {
     $html=Join-Path $Dir 'Report.html'; $json=Join-Path $Dir 'Report.json'; $previewFile=Join-Path $Dir 'Preview.json'
-    if (-not (Test-Path -LiteralPath $html -PathType Leaf) -or -not (Test-Path -LiteralPath $json -PathType Leaf)) { throw 'Report files are incomplete.' }
+    if (-not (Test-Path -LiteralPath $json -PathType Leaf)) { throw 'Raw report file is missing.' }
     $script:currentReport=$Dir; Update-Controls
-    if (-not (Test-Path -LiteralPath $previewFile -PathType Leaf)) { $ui.ScanState.Text='Older report loaded. Scan again for the native preview.'; return }
+    if (-not (Test-Path -LiteralPath $previewFile -PathType Leaf)) {
+        $script:preview=$null; $script:adviceText='Native preview unavailable. Open the report folder or HTML report.'
+        foreach ($grid in @('FocusGrid','SignalGrid','EventGrid','ProcessGrid','CoverageGrid','ReliabilityGrid','DriverGrid')) { Fill-Grid $grid @() }
+        $ui.Stats.Text='Raw report saved; preview unavailable.'; $ui.Anchor.Text='No native incident analysis'; $ui.CoverageText.Text='See saved report for coverage.'; $ui.HardwareDetail.Text=''; $ui.Advice.Text=$adviceText; Refresh-Causes
+        $ui.ScanState.Text=$adviceText; return
+    }
     $script:preview=Read-JsonFile $previewFile
     $ui.Stats.Text="Events: $($preview.eventCount)    Channels: $($preview.channelCount)    Processes: $($preview.processCount)    Device errors: $($preview.deviceCount)    Samples: $($preview.sampleCount)"
     $ui.Anchor.Text=$preview.anchor; $ui.CoverageText.Text="Collected $($preview.generated) | From $($preview.since) | $($preview.issueCount) collection issues. Capped/disabled/error channels are not fully covered."
@@ -142,10 +147,17 @@ function Load-Report([string]$Dir) {
     Fill-Grid 'FocusGrid' $preview.focus; Fill-Grid 'SignalGrid' $preview.signals; Fill-Grid 'EventGrid' $preview.events; Fill-Grid 'ProcessGrid' @($preview.processes | Sort-Object ramMB -Descending); Fill-Grid 'CoverageGrid' $preview.coverage
     $driverRows=@(foreach ($d in @($preview.drivers)) { [pscustomobject]@{Kind='Kernel driver';Name=$d.Name;DisplayName=$d.DisplayName;State=$d.State;StartMode=$d.StartMode;PathName=$d.PathName} }; foreach ($d in @($preview.services)) { [pscustomobject]@{Kind='Service';Name=$d.Name;DisplayName=$d.DisplayName;State=$d.State;StartMode=$d.StartMode;PathName=$d.PathName} })
     Fill-Grid 'ReliabilityGrid' $preview.reliability; $ui.HardwareDetail.Text=([ordered]@{System=$preview.system;RAM=$preview.ram;USB=$preview.usb;ChipsetAndUSBDrivers=@($preview.pnp | Where-Object {$_.DeviceName -match 'chipset|USB|SMBus|PCI Express|Host Controller'});ThermalZones=$preview.thermal;ProblemDevices=$preview.devices} | ConvertTo-Json -Depth 8); Refresh-Causes; Fill-Grid 'DriverGrid' $driverRows; $ui.ScanState.Text="Report ready | $($preview.generated) | $(if ($preview.admin) {'Administrator scan'} else {'Standard user scan; protected channels may be missing'})"; Note 'Native report updated. Full HTML contains all collected events and detailed incident correlation.'
+    try {
+        $statusPath=Join-Path $Dir 'ScanStatus.json'
+        if (Test-Path -LiteralPath $statusPath -PathType Leaf) {
+            $status=Read-JsonFile $statusPath
+            if ($status.state -ne 'complete') { $ui.ScanState.Text='Partial scan: raw evidence saved. See Activity for details.'; Note ($ui.ScanState.Text+"`r`n"+$status.detail) }
+        }
+    } catch { Note ('Could not read scan status: '+$_.Exception.Message) }
 }
 function Find-LatestReport {
     if (-not (Test-Path -LiteralPath $reports)) { return $null }
-    Get-ChildItem -LiteralPath $reports -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'Report.json') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Report.html') -PathType Leaf) } | Select-Object -First 1
+    Get-ChildItem -LiteralPath $reports -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'Report.json') -PathType Leaf) } | Select-Object -First 1
 }
 function Start-Repair([string]$Action) {
     if (-not $admin -or $Action -notin $repairActions -or $jobs.ContainsKey('scan') -or $jobs.ContainsKey('repair')) { return }
@@ -174,10 +186,26 @@ function Tick-Jobs {
             if ($output.Trim() -and $output -ne $j.lastOutput) { $ui.RepairOutput.Text=$output; $ui.RepairOutput.ScrollToEnd(); $j.lastOutput=$output }
         }
         if (-not $j.proc.HasExited) { continue }
-        $code=$j.proc.ExitCode; $jobs.Remove($kind); $j.proc.Dispose()
+        $j.proc.WaitForExit(); $code=$j.proc.ExitCode; $jobs.Remove($kind); $j.proc.Dispose()
         if ($kind -eq 'scan') {
-            if ($code -eq 0 -and -not $j.cancelled) { try { Load-Report $j.dir } catch { $ui.ScanState.Text='Report load error: '+$_.Exception.Message; Note $ui.ScanState.Text } }
-            else { $ui.ScanState.Text=if ($j.cancelled) {'Scan cancelled; previous report retained.'} else {"Scan failed (exit $code). See Activity."}; Note ($ui.ScanState.Text+' '+(Tail $j.err 12)) }
+            $status=$null; $statusPath=Join-Path $j.dir 'ScanStatus.json'
+            try { if (Test-Path -LiteralPath $statusPath -PathType Leaf) { $status=Read-JsonFile $statusPath } } catch {}
+            $stderr=Tail $j.err 35; $stdout=Tail $j.out 15
+            if ($j.cancelled) { $ui.ScanState.Text='Scan cancelled; previous report retained.'; Note $ui.ScanState.Text }
+            elseif (Test-Path -LiteralPath (Join-Path $j.dir 'Report.json') -PathType Leaf) {
+                try {
+                    Load-Report $j.dir
+                    if ($code -ne 0 -or $status.state -in @('partial','failed')) {
+                        $ui.ScanState.Text='Partial scan: raw data saved. See Activity for details.'
+                        Note ($ui.ScanState.Text+"`r`n"+$status.detail+"`r`n"+$stderr+"`r`nLog: "+$j.err)
+                    }
+                } catch { $ui.ScanState.Text='Report load error: '+$_.Exception.Message; Note ($ui.ScanState.Text+"`r`n"+$_.ScriptStackTrace); $ui.Tabs.SelectedIndex=$ui.Tabs.Items.Count-1 }
+            } else {
+                $detail=if ($status.detail) {$status.detail} elseif ($stderr) {$stderr} elseif ($stdout) {$stdout} else {'No worker output. Check local logs and permissions.'}
+                $ui.ScanState.Text="Scan failed (exit $code; stage: $($status.stage)). See Activity."
+                Note ($ui.ScanState.Text+"`r`n"+$detail+"`r`n--- stderr ---`r`n"+$stderr+"`r`n--- stdout ---`r`n"+$stdout+"`r`nLog: "+$j.err)
+                $ui.Tabs.SelectedIndex=$ui.Tabs.Items.Count-1
+            }
         } elseif ($kind -eq 'watch') { $ui.MonitorState.Text=if ($j.cancelled -or $code -eq 0) {'Monitoring stopped. Saved samples will be included in the next scan.'} else {"Monitor failed (exit $code). See Activity."}; Note ($ui.MonitorState.Text+' '+(Tail $j.err 10)) }
         else { Read-RepairHistory; $ui.RepairOutput.AppendText("`r`nWorker exit: $code. Read native output; completion is not proof that the crash was repaired."); Note "Repair finished (worker exit $code). Rescan to compare system state." }
         Update-Controls
