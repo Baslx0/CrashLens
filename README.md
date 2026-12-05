@@ -1,4 +1,4 @@
-# CrashLens 0.3.0 — experimental Windows diagnostics
+# CrashLens 0.3.1 — experimental Windows diagnostics
 
 A local Windows crash investigation toolkit with read-only diagnostics and an optional, separate repair runner. PowerShell 5.1 collects evidence and creates a standalone HTML dashboard and JSON report. The browser does not connect to a server. No Python, Node, or installation is required on Windows. Intended for Windows 10/11; Windows execution has not been verified for this build.
 

@@ -5,7 +5,12 @@ $ErrorActionPreference='Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Data
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Start CrashLens using Start.cmd (STA required).' }
-trap { [void][System.Windows.MessageBox]::Show($_.Exception.Message,'CrashLens startup error'); exit 1 }
+trap {
+    $message = '{0} (line {1})' -f $_.Exception.Message,$_.InvocationInfo.ScriptLineNumber
+    if ($SmokeTest) { [Console]::Error.WriteLine($message) }
+    else { [void][System.Windows.MessageBox]::Show($message,'CrashLens startup error') }
+    exit 1
+}
 $script:root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CrashLens'
 $script:reports=Join-Path $root 'Reports'; $script:monitorDir=Join-Path $root 'Monitor'; $script:repairDir=Join-Path $root 'Repairs'
 $session=Join-Path (Join-Path $root 'Sessions') ([guid]::NewGuid().ToString('N'))
@@ -17,9 +22,15 @@ $script:admin=$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Admin
 $reader=New-Object System.Xml.XmlNodeReader($xml)
 $script:win=[Windows.Markup.XamlReader]::Load($reader); $reader.Close()
 $script:ui=@{}
-foreach ($node in $xml.SelectNodes('//*[@x:Name]',( & { $ns=New-Object System.Xml.XmlNamespaceManager($xml.NameTable); $ns.AddNamespace('x','http://schemas.microsoft.com/winfx/2006/xaml'); $ns } ))) {
+# Use the one-argument XPath overload. XmlNamespaceManager is enumerable and
+# returning it through a PowerShell pipeline can unwrap it into namespace strings.
+# Template names belong to separate WPF name scopes, not the main window.
+$xpath="//*[@*[local-name()='Name' and namespace-uri()='http://schemas.microsoft.com/winfx/2006/xaml'] and not(ancestor::*[local-name()='ControlTemplate'])]"
+foreach ($node in $xml.SelectNodes($xpath)) {
     $name=$node.GetAttribute('Name','http://schemas.microsoft.com/winfx/2006/xaml')
-    $control=$win.FindName($name); if ($null -ne $control) { $ui[$name]=$control }
+    $control=$win.FindName($name)
+    if ($null -eq $control) { throw "Missing WPF control: $name" }
+    $ui[$name]=$control
 }
 $script:jobs=@{}; $script:currentReport=$null; $script:preview=$null; $script:tables=@{}; $script:adviceText='Run a scan to populate diagnostics.'; $script:closing=$false
 . (Join-Path $PSScriptRoot 'Causes.ps1')

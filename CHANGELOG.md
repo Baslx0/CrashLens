@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 — startup hotfix
+
+- Fix WPF startup SelectNodes overload error by avoiding enumerable namespace manager pipeline output.
+- Exclude template-scoped names and report missing controls explicitly.
+- Include the source line in startup errors; smoke-test failures write to stderr instead of displaying a modal.
+- Windows runtime verification remains pending.
+
 ## 0.3.0 — experimental
 
 - Single Start.cmd launcher, native black WPF dashboard with background scan, monitoring and repair workers.

@@ -180,7 +180,7 @@ try {
         }
     }
 } catch { Add-Issue 'Repair history' $_.Exception.Message }
-$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.3.0'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system;usb=$usb;ram=$ram;thermal=$thermal; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
+$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.3.1'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system;usb=$usb;ram=$ram;thermal=$thermal; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
 $json=$report | ConvertTo-Json -Depth 10 -Compress
 $jsonPath=Join-Path $OutputDirectory 'Report.json'
 $template=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.html'))

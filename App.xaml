@@ -15,7 +15,7 @@
   <Grid Margin="24">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Grid.Row="0" Margin="0,0,0,18">
-      <StackPanel DockPanel.Dock="Left"><TextBlock FontSize="27" FontWeight="SemiBold" Text="CrashLens"/><TextBlock Foreground="#999999" Text="WINDOWS DIAGNOSTICS  /  v0.3.0 EXPERIMENTAL" FontSize="11" Margin="0,3,0,0"/></StackPanel>
+      <StackPanel DockPanel.Dock="Left"><TextBlock FontSize="27" FontWeight="SemiBold" Text="CrashLens"/><TextBlock Foreground="#999999" Text="WINDOWS DIAGNOSTICS  /  v0.3.1 EXPERIMENTAL" FontSize="11" Margin="0,3,0,0"/></StackPanel>
       <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal"><TextBlock x:Name="Privilege" Foreground="#AAAAAA" VerticalAlignment="Center" Margin="0,0,12,5"/><Button x:Name="Elevate" Content="Restart as administrator"/></StackPanel>
     </DockPanel>
     <Border Grid.Row="1" Background="#0B0B0B" BorderBrush="#282828" BorderThickness="1" CornerRadius="7" Padding="14" Margin="0,0,0,14">
