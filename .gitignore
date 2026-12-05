@@ -1,0 +1,9 @@
+Report.json
+Report.html
+samples-*.jsonl
+Reports/
+Monitor/
+Repairs/
+*.dmp
+*.evtx
+*.zip
