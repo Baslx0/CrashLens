@@ -1,11 +1,11 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([ValidateSet('Menu','CheckHealth','ScanHealth','RestoreHealth','VerifyFiles','RepairFiles','DiskScan','SystemRepair')][string]$Action='Menu')
+param([ValidateSet('Menu','CheckHealth','ScanHealth','RestoreHealth','VerifyFiles','RepairFiles','DiskScan','SystemRepair')][string]$Action='Menu',[switch]$Confirmed)
 $ErrorActionPreference='Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
 $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=New-Object Security.Principal.WindowsPrincipal($identity)
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Right-click Repair.cmd and select Run as administrator.' }
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Start CrashLens as administrator to use repairs.' }
 $system=[Environment]::SystemDirectory
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { $system=Join-Path $env:windir 'Sysnative' }
 $drive=$env:SystemDrive
@@ -20,10 +20,11 @@ $commands=[ordered]@{
 }
 $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CrashLens\Repairs'
 New-Item -ItemType Directory -Path $root -Force | Out-Null
+try { $repairLock=[IO.File]::Open((Join-Path $root 'repair.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) } catch { throw 'Another repair session may be active. Do not run multiple repairs.' }
 function Run-Repair([string]$Name) {
  $spec=$commands[$Name]; $exe=Join-Path $system $spec[0]; $arguments=@($spec | Select-Object -Skip 1)
  $command=($spec -join ' '); $started=[datetime]::UtcNow.ToString('o'); $id=[guid]::NewGuid().ToString('N'); $log=Join-Path $root "$id.txt"; $err=Join-Path $root "$id.stderr.txt"
- $record=[ordered]@{action=$Name;command=$command;started=$started;finished=$null;exitCode=$null;status='running';stdout=$log;stderr=$err;error=$null}
+ $record=[ordered]@{runnerPid=$PID;action=$Name;command=$command;started=$started;finished=$null;exitCode=$null;status='running';stdout=$log;stderr=$err;error=$null}
  $recordFile=Join-Path $root "$id.json"
  $record | ConvertTo-Json | Set-Content -LiteralPath $recordFile -Encoding UTF8
  Write-Host "Running $command. Do not interrupt. Output: $log"
@@ -45,7 +46,10 @@ if ($Action -eq 'Menu') {
 }
 if ($Action -in @('RestoreHealth','RepairFiles','SystemRepair','DiskScan')) {
  Write-Warning 'This action may modify system files or the filesystem. DISM may contact Windows Update. Back up important files first. No automatic restart is requested.'
- if ((Read-Host "Type YES to run $Action") -cne 'YES') { Write-Host 'Cancelled.'; return }
+ if (-not $Confirmed -and (Read-Host "Type YES to run $Action") -cne 'YES') { Write-Host 'Cancelled.'; return }
 }
-if ($Action -eq 'SystemRepair') { if (Run-Repair 'RestoreHealth') { [void](Run-Repair 'RepairFiles') } else { Write-Warning 'DISM did not return zero; SFC was not started.' } }
-else { [void](Run-Repair $Action) }
+if ($Action -eq 'SystemRepair') {
+ if (-not (Run-Repair 'RestoreHealth')) { Write-Warning 'DISM did not return zero; SFC was not started.'; exit 1 }
+ if (-not (Run-Repair 'RepairFiles')) { exit 1 }
+} elseif (-not (Run-Repair $Action)) { exit 1 }
+exit 0

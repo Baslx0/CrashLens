@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — experimental
+
+- Single Start.cmd launcher, native black WPF dashboard with background scan, monitoring and repair workers.
+- Smart triage: 16 categories and nine symptom choices, evidence status and manual next checks.
+- USB/controller, thermal/throttling, servicing, graphics API, anti-cheat and overlay context; reliability and hardware tabs.
+- Preserved full offline HTML report, JSON and repair logs. Removed separate launcher files.
+- Added synthetic JS regression cases and Windows-native triage tests (Windows execution pending).
+
 ## 0.2.0 — experimental
 
 - Pure black dashboard with visible application/module/driver names, paths and provenance.

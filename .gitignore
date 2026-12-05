@@ -7,3 +7,5 @@ Repairs/
 *.dmp
 *.evtx
 *.zip
+Preview.json
+Sessions/

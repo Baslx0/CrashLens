@@ -1,27 +1,19 @@
-# CrashLens 0.2.0 — experimental Windows diagnostics
+# CrashLens 0.3.0 — experimental Windows diagnostics
 
 A local Windows crash investigation toolkit with read-only diagnostics and an optional, separate repair runner. PowerShell 5.1 collects evidence and creates a standalone HTML dashboard and JSON report. The browser does not connect to a server. No Python, Node, or installation is required on Windows. Intended for Windows 10/11; Windows execution has not been verified for this build.
 
-## Usage
+## Usage — one launcher
 
-1. Extract the ZIP to a local folder. Right-click `Start.cmd` and choose **Run as administrator** (optional, but recommended for access to protected channels). The report opens in the default browser. The launcher uses a process-local PowerShell execution-policy bypass; it does not change system policy. Inspect the script before running it elevated.
-2. Use **Diagnosis** to choose an incident; **Coverage** shows unavailable, disabled or truncated channels.
-3. For every event level, run `Scan-All.cmd`. This still has explicit event limits and a seven-day window.
-4. If crashes recur, run `Watch.cmd` before reproducing the fault, then run `Start.cmd` after reboot. The monitor records top 15 processes by CPU and memory every ~10 seconds for up to 8 hours by default. Stop with Ctrl+C. It does not install a service or auto-start after reboot.
+1. Extract the entire archive into a local folder and double-click **Start.cmd**. The native WPF dashboard opens. On first launch it starts a standard scan automatically; subsequent launches load the latest report. Click Scan now or Deep scan to refresh.
+2. Restart as administrator inside the app to access protected logs and the Repair Center (UAC consent required). No automatic repair or restart occurs.
+3. Diagnosis and Recent signals show the latest incident preview, provider, application/driver, and paths. Events shows up to 500 recent records; Full HTML report opens the complete collected dataset with incident selection. The live monitor runs for up to eight hours while the dashboard is open; start before reproducing the fault and scan again after reboot.
+4. Smart triage asks which symptom occurred, then ranks 16 cause categories using related event evidence, current inventory and symptom hypotheses. It is a rule-based assistant, not a causal predictor. Reliability shows the Windows reliability records; Hardware displays current BIOS, board, RAM, storage, GPU, USB and available ACPI zone data.
 
-Reports: `%LOCALAPPDATA%\CrashLens\Reports\` (per scan, timestamped directory). Monitor: `%LOCALAPPDATA%\CrashLens\Monitor\`. Delete those folders manually to remove collected data. Running as a different admin account changes the LocalAppData location. Use the same account for monitoring and scanning.
-
-Custom commands (from PowerShell in the extracted folder):
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CrashLens.ps1 -Days 14 -PerLog 1000
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CrashLens.ps1 -Days 3 -AllLevels -PerLog 5000 -TotalLimit 100000
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\CrashLens.ps1 -Watch -Interval 5 -WatchMinutes 120
-```
+Reports: `%LOCALAPPDATA%\CrashLens\Reports\`. Monitor: `Monitor`, repair output: `Repairs`, worker output: `Sessions` under the same CrashLens directory. These contain private local data. Delete manually when no longer needed. Use the same Windows account for monitoring and scanning.
 
 ## Repair Center
 
-Right-click `Repair.cmd` and select **Run as administrator**. Choose one action. The menu runs a fixed set of Windows commands using absolute system executable paths, never arbitrary input or commands taken from event logs. The offline HTML report lists the commands and repair history, but cannot execute them. A new scan imports metadata for the latest 100 runs; native stdout/stderr are saved separately under `%LOCALAPPDATA%\CrashLens\Repairs\`. The runner records raw exit codes, not a claim that a problem was repaired. Back up important data first. No forced reboot or offline CHKDSK is performed.
+All repair actions are available inside the dashboard. Administrator permission and explicit confirmation are required; only fixed commands are executed. The native runner records stdout, stderr, exit codes and history. DISM RestoreHealth can access Windows Update. Back up important data first. Closing the app is blocked during a repair; no forced restart, offline CHKDSK or automatic driver changes are performed.
 
 | Action | Command |
 | --- | --- |
@@ -31,13 +23,15 @@ Right-click `Repair.cmd` and select **Run as administrator**. Choose one action.
 | VerifyFiles | `sfc /verifyonly` |
 | RepairFiles | `sfc /scannow` |
 | DiskScan | `chkdsk %SystemDrive% /scan` (NTFS; may make online corrections) |
-| SystemRepair | DISM RestoreHealth, then SFC scannow only if DISM returns zero |
+| SystemRepair | DISM RestoreHealth then SFC scannow if DISM returns zero |
 
-Actions that may change the system require typing `YES`. Do not interrupt repairs or start several repair sessions together. Repair output can contain private paths. Keep in mind that a filesystem or Windows repair will not resolve every hardware or driver crash.
+## Diagnostic scope of smart triage
+
+The 16 categories include GPU driver, PSU/power, RAM instability, CPU/GPU overheating, XMP/EXPO, overclock/undervolt, USB controller, chipset driver, BIOS/firmware, SSD/NVMe, game files, anti-cheat, graphics API, background software and Windows corruption. A restart marker cannot diagnose a PSU. Corrected WHEA is context. LiveKernelEvent 117/141 indicate graphics timeouts, not necessarily a BSOD. Neither TDR nor ACPI zones establish CPU/GPU overheating. Windows generally cannot establish XMP/EXPO or tuning status, verify game assets against a manifest, measure PSU health or prove an overlay/anti-cheat conflict; the app explicitly recommends manual checks. No stress testing or firmware changes occur.
 
 ## Scope and interpretation
 
-- Enumerates Windows Event Log channels, including application/service channels; reads enabled accessible channels. Default: critical/error/warning plus selected informational diagnostic IDs. Limits: 500 events/channel and 25,000 total, 7 days; System and Application are prioritized. All-level launcher raises caps to 1,500 and 50,000. Analytic/debug channels may require oldest-first reading or may not be queryable while enabled. The dashboard explicitly records coverage and skips. Not an unlimited export of every event, text log, ETL or archived EVTX file.
+- Enumerates Windows Event Log channels, including application/service channels; reads enabled accessible channels. Default: critical/error/warning plus selected informational diagnostic IDs. Limits: 500 events/channel and 25,000 total, 7 days; System and Application are prioritized. Deep scan raises caps to 1,500 and 50,000. Analytic/debug channels may require oldest-first reading or may not be queryable while enabled. The dashboard explicitly records coverage and skips. Not an unlimited export of every event, text log, ETL or archived EVTX file.
 - Correlates Kernel-Power 41, EventLog 6008 and bugcheck 1001 records around boot (5-minute grouping heuristic); if the localized 6008 date/time parses, uses the reported shutdown time, otherwise uses a restart marker and flags the timing uncertainty. Correlation uses -30/+2 minutes. Fast or delayed restarts can be grouped incorrectly; events and reports may be delayed.
 - Detects WHEA, graphics TDR/live kernel events, storage faults, memory pressure, app failures, service and PnP issues. Provider + event ID matching reduces false positives. Strong signals are not probabilities or definitive root causes. Kernel-Power 41 is an unclean-shutdown marker, not proof of a bad PSU. A driver/module name is not proof of fault.
 - Diagnosis and Events display application and module names/paths from structured fault records, plus current driver/service and process inventory matches. Current paths are explicitly labeled historical-unverified; ambiguous names may have multiple matches. Missing paths are not guessed. Some event formats do not expose a component. Monitor samples now include executable paths when available.
@@ -52,7 +46,7 @@ No telemetry, uploads by CrashLens, API keys, driver/service changes, or automat
 
 ## Verification
 
-`node --test tests/engine.test.js` runs synthetic regression tests of the classification/correlation engine. `node --check dashboard.js` checks UI syntax. No Windows runtime, real crash, browser rendering, or end-to-end collector test has been performed in the build environment. Treat this as an experimental build.
+`node --test tests/engine.test.js` runs synthetic regression tests of the classification/correlation engine. `node --check dashboard.js` checks UI syntax. The JS engine synthetic regression suite and XAML XML well-formedness were checked on Linux. Windows runtime, WPF rendering, PowerShell triage tests, actual collection and repairs are unverified. On Windows run `powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\App.ps1 -SmokeTest` and `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\triage.test.ps1`. Treat this as an experimental build.
 
 ## References
 

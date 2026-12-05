@@ -12,6 +12,7 @@ param(
     [switch]$NoOpen
 )
 $ErrorActionPreference = 'Stop'
+if ($NoOpen -or $Watch) { $ProgressPreference='SilentlyContinue' }
 if ($env:OS -ne 'Windows_NT') { throw 'CrashLens requires Windows.' }
 $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CrashLens'
 $watchDir = Join-Path $root 'Monitor'
@@ -106,6 +107,11 @@ $system=[ordered]@{
     bios=@(Read-Cim Win32_BIOS @('Manufacturer','SMBIOSBIOSVersion','ReleaseDate'))
     updates=@(Read-Cim Win32_QuickFixEngineering @('HotFixID','Description','InstalledOn'))
 }
+$usb=@(Read-Cim Win32_USBController @('Name','PNPDeviceID','Status','ConfigManagerErrorCode'))
+$ram=@(Read-Cim Win32_PhysicalMemory @('Manufacturer','PartNumber','Capacity','Speed','ConfiguredClockSpeed','DeviceLocator'))
+$system.board=@(Read-Cim Win32_BaseBoard @('Manufacturer','Product','Version'))
+$thermal=@()
+try { $thermal=@(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -OperationTimeoutSec 5 -ErrorAction Stop | Where-Object { $_.CurrentTemperature -gt 0 } | ForEach-Object { [pscustomobject]@{zone=$_.InstanceName; celsius=[math]::Round($_.CurrentTemperature/10-273.15,1); source='ACPI thermal zone (not CPU/GPU package)'} }) } catch { Add-Issue 'ACPI thermal zones' $_.Exception.Message }
 $reliability=@()
 try {
     $dmtf=[Management.ManagementDateTimeConverter]::ToDmtfDateTime($since)
@@ -123,6 +129,7 @@ $events=New-Object 'System.Collections.Generic.List[object]'; $coverage=New-Obje
 $startUtc=$since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); $endUtc=$scanStart.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 foreach ($log in $logs) {
     $name=$log.LogName; $status='scanned'; $note=''; $read=0
+    if ($coverage.Count % 25 -eq 0) { Write-Host ('Channels {0}/{1} | Events {2} | {3}' -f $coverage.Count,$logs.Count,$events.Count,$name) }
     $oldest=([string]$log.LogType -in @('Analytical','Analytic','Debug'))
     if (-not $log.IsEnabled) { $status='disabled'; $note='Not enabled; not changed.' }
     elseif ($events.Count -ge $TotalLimit) { $status='global-limit'; $note='Skipped after global event limit.' }
@@ -130,7 +137,7 @@ foreach ($log in $logs) {
         $limit=[math]::Min($PerLog,$TotalLimit-$events.Count)
         $time="TimeCreated[@SystemTime >= '$startUtc' and @SystemTime <= '$endUtc']"
         $predicate='(Level=1 or Level=2 or Level=3)'
-        if ($name -eq 'System') { $predicate='(Level=1 or Level=2 or Level=3 or EventID=12 or EventID=13 or EventID=19 or EventID=41 or EventID=1001 or EventID=1074 or EventID=6005 or EventID=6006 or EventID=6008 or EventID=7045)' }
+        if ($name -eq 'System') { $predicate='(Level=1 or Level=2 or Level=3 or EventID=12 or EventID=13 or EventID=17 or EventID=18 or EventID=19 or EventID=37 or EventID=86 or EventID=41 or EventID=1001 or EventID=1074 or EventID=6005 or EventID=6006 or EventID=6008 or EventID=7045)' }
         elseif ($name -eq 'Application') { $predicate='(Level=1 or Level=2 or Level=3 or EventID=1000 or EventID=1001 or EventID=1002)' }
         elseif ($name -like '*WindowsUpdateClient*') { $predicate='(Level=1 or Level=2 or Level=3 or EventID=19 or EventID=20 or EventID=43)' }
         $xpath=if ($AllLevels) { "*[System[$time]]" } else { "*[System[$time and $predicate]]" }
@@ -154,10 +161,13 @@ try {
     if (Test-Path -LiteralPath $watchDir) {
         foreach ($f in (Get-ChildItem -LiteralPath $watchDir -Filter 'samples-*.jsonl' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 5)) {
             # Stream input; retain up to 20,000 samples across the latest five sessions.
-            foreach ($line in [IO.File]::ReadLines($f.FullName)) {
+            $stream=[IO.File]::Open($f.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+            $reader=New-Object IO.StreamReader($stream,$utf8)
+            try { while (-not $reader.EndOfStream) {
+                $line=$reader.ReadLine()
                 if ($samples.Count -ge 20000) { break }
                 try { $s=$line | ConvertFrom-Json; if ([datetime]$s.time -ge $since.ToUniversalTime()) { $samples.Add($s) } } catch { Add-Issue 'Monitor sample' ('Unreadable sample in '+$f.Name) }
-            }
+            } } finally { $reader.Dispose(); $stream.Dispose() }
         }
     }
 } catch { Add-Issue 'Monitor history' $_.Exception.Message }
@@ -170,14 +180,20 @@ try {
         }
     }
 } catch { Add-Issue 'Repair history' $_.Exception.Message }
-$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.2.0'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
+$report=[ordered]@{windowsDirectory=$env:windir; repairs=$repairs;version='0.3.0'; generated=(Iso (Get-Date)); scanStart=(Iso $scanStart); since=(Iso $since); admin=$admin; allLevels=[bool]$AllLevels; perLog=$PerLog; totalLimit=$TotalLimit; system=$system;usb=$usb;ram=$ram;thermal=$thermal; events=$events.ToArray(); coverage=$coverage.ToArray(); issues=$issues.ToArray(); processes=$processes; services=$services; kernelDrivers=$kernelDrivers; drivers=$drivers; devices=$devices; reliability=$reliability; dumps=$dumps; samples=$samples.ToArray()}
 $json=$report | ConvertTo-Json -Depth 10 -Compress
-$jsonPath=Join-Path $OutputDirectory 'Report.json'; [IO.File]::WriteAllText($jsonPath,$json,$utf8)
+$jsonPath=Join-Path $OutputDirectory 'Report.json'
 $template=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.html'))
 $engine=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'engine.js'))
 $ui=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dashboard.js'))
 $base64=[Convert]::ToBase64String($utf8.GetBytes($json))
 $html=$template.Replace('/*__ENGINE__*/',$engine).Replace('/*__UI__*/',$ui).Replace('__REPORT_BASE64__',$base64)
 $htmlPath=Join-Path $OutputDirectory 'Report.html'; [IO.File]::WriteAllText($htmlPath,$html,$utf8)
+. (Join-Path $PSScriptRoot 'Triage.ps1')
+Write-Host 'Preparing native dashboard preview...'
+$preview=Get-NativePreview ([pscustomobject]$report)
+[IO.File]::WriteAllText((Join-Path $OutputDirectory 'Preview.json'),($preview | ConvertTo-Json -Depth 10 -Compress),$utf8)
+[IO.File]::WriteAllText(($jsonPath+'.tmp'),$json,$utf8)
+Move-Item -LiteralPath ($jsonPath+'.tmp') -Destination $jsonPath -Force
 Write-Host "Report: $htmlPath"; Write-Host "Raw data: $jsonPath"; Write-Host "Events: $($events.Count) | Channels: $($coverage.Count) | Issues: $($issues.Count)"
 if (-not $NoOpen) { Invoke-Item -LiteralPath $htmlPath }
